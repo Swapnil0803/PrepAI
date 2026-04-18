@@ -224,4 +224,37 @@ Return ONLY this JSON (no markdown fences):
   return JSON.parse(text);
 };
 
-module.exports = { generateQuestion, generateHint, evaluateAnswer, chat, generateMockInterview, TOPICS, ROLES };
+
+// -- 6. Generate question FROM resume (NEW with RAG) ----------
+// WHY: Real interviews include "tell me about your projects"
+// This generates questions specifically about the candidate's
+// actual experience retrieved via RAG
+const generateResumeQuestions = async ({ resumeContext, previousQuestions = [] }) => {
+  const avoidList = previousQuestions.slice(-5).join(' | ');
+
+  const prompt = `You are an experienced technical interviewer.
+
+Based on this candidate's resume/experience:
+${resumeContext}
+
+Generate ONE specific interview question about their ACTUAL projects or experience.
+The question should:
+- Reference a specific project, tool, or achievement from their background
+- Ask them to explain their approach, decisions, or challenges
+- Be the kind of question a real interviewer would ask
+- NOT repeat these recent questions: ${avoidList || 'none'}
+
+Examples of good resume-based questions:
+- "Walk me through the architecture of your PDF Comparison Engine"
+- "How did you handle test data management in your Selenium framework?"
+- "What was the biggest technical challenge in building your Playwright chatbot?"
+
+Return ONLY this JSON (no markdown fences):
+{"question":"full question text","projectHint":"which project/skill this is about in 3-4 words"}`;
+
+  let text = await callGemini(prompt);
+  text = text.replace(/^`+json\s*/i, '').replace(/^`+\s*/i, '').replace(/\s*`+$/i, '').trim();
+  return JSON.parse(text);
+};
+
+module.exports = { generateQuestion, generateHint, evaluateAnswer, chat, generateMockInterview, generateResumeQuestions, TOPICS, ROLES };

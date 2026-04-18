@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import api from '../utils/api';
-import toast from 'react-hot-toast';
 
 const ScoreRing = ({ score }) => {
   const color = score >= 8 ? 'var(--green)' : score >= 6 ? 'var(--yellow)' : 'var(--red)';
@@ -53,7 +53,16 @@ export default function InterviewPage() {
     }
   }, []);
 
-  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [chat]);
+  useEffect(() => {
+  if (config.mock) {
+    setIsMock(true);
+    startMock();
+  } else if (config.mode === 'resume') {
+    generateResumeQuestion();
+  } else {
+    generateQuestion();
+  }
+}, []);
 
   // ── Single question mode ─────────────────────────────────────
   const generateQuestion = async (cfg = config) => {
@@ -69,6 +78,24 @@ export default function InterviewPage() {
       setPhase('question');
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to generate question');
+      navigate('/');
+    }
+  };
+
+  // ── Resume question mode ──────────────────────────────────────
+  const generateResumeQuestion = async () => {
+    setPhase('loading');
+    resetQuestionState();
+    try {
+      const { data } = await api.post('/interview/resume-question', {
+        role: config.role,
+      });
+      setSessionId(data.sessionId);
+      setQuestion(data.question);
+      setCurrentTopic(data.projectHint || 'Resume / Project Based');
+      setPhase('question');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to generate resume question');
       navigate('/');
     }
   };
@@ -409,7 +436,11 @@ export default function InterviewPage() {
                     ? `Next Question (${mockIndex + 2}/${mockSessions.length}) →`
                     : '🏁 Finish Mock Interview'}
                 </button>
-              ) : (
+              ) : config.mode === 'resume' ? (
+                <button onClick={generateResumeQuestion} className="btn btn-primary" style={{ flex: 1 }}>
+                  Next Resume Question {'->'}
+                </button>
+                ) :(
                 <button onClick={() => generateQuestion()} className="btn btn-primary" style={{ flex: 1 }}>
                   Next Question →
                 </button>

@@ -1,48 +1,40 @@
-// routes/interview.js — Core interview engine
-
+// routes/interview.js — Updated with RAG
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../middleware/auth');
 const Session = require('../models/Session');
 const User = require('../models/User');
-const { generateQuestion, generateHint, evaluateAnswer, chat, generateMockInterview, TOPICS, ROLES } = require('../services/geminiService');
+const { generateQuestion, generateHint, evaluateAnswer, chat, generateMockInterview, generateResumeQuestions, TOPICS, ROLES } = require('../services/geminiService');
+const { queryResume, getResumeContext, isRAGAvailable } = require('../services/ragService');
 
 router.use(protect);
 
-// GET /api/interview/roles — get all available roles
+// GET /api/interview/roles
 router.get('/roles', (req, res) => {
   res.json({ success: true, roles: ROLES });
 });
 
-// GET /api/interview/topics — get topics for a role
+// GET /api/interview/topics
 router.get('/topics', (req, res) => {
   const { role } = req.query;
   const topics = TOPICS[role] || TOPICS['SDE'];
   res.json({ success: true, topics });
 });
 
-// POST /api/interview/question — generate a new question
+// POST /api/interview/question — generate a question
 router.post('/question', async (req, res) => {
   try {
     const { role, topic, difficulty } = req.body;
     if (!role || !topic || !difficulty) {
       return res.status(400).json({ success: false, message: 'role, topic and difficulty required' });
     }
-
-    // Get last 5 questions to avoid repeats
     const recent = await Session.find({ user: req.user._id })
       .sort({ createdAt: -1 }).limit(5).select('question');
     const previousQuestions = recent.map(s => s.question);
-
     const result = await generateQuestion({ role, topic, difficulty, previousQuestions });
-
-    // Create a session record immediately (answer filled later)
     const session = await Session.create({
-      user: req.user._id,
-      role, topic, difficulty,
-      question: result.question,
+      user: req.user._id, role, topic, difficulty, question: result.question,
     });
-
     res.json({ success: true, sessionId: session._id, question: result.question, context: result.context, keywords: result.keywords });
   } catch (err) {
     console.error('Question gen error:', err);
@@ -50,13 +42,54 @@ router.post('/question', async (req, res) => {
   }
 });
 
-// POST /api/interview/hint — get a hint for current question
+// POST /api/interview/resume-question — NEW: generate question FROM resume
+// WHY: Generic questions test knowledge. Resume questions test YOUR experience.
+// Real interviewers ask both. Now PrepAI does too.
+router.post('/resume-question', async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id).select('resumeText');
+    if (!user.resumeText) {
+      return res.status(400).json({ success: false, message: 'Please upload your resume first' });
+    }
+
+    // Get project-rich chunks from RAG
+    const ragData = await getResumeContext(req.user._id.toString());
+    const resumeContext = ragData.success ? ragData.context : user.resumeText.slice(0, 2000);
+
+    // Get recent questions to avoid repeats
+    const recent = await Session.find({ user: req.user._id, questionType: 'resume' })
+      .sort({ createdAt: -1 }).limit(5).select('question');
+    const previousQuestions = recent.map(s => s.question);
+
+    const result = await generateResumeQuestions({ resumeContext, previousQuestions });
+
+    const session = await Session.create({
+      user: req.user._id,
+      role: req.body.role || 'SDET',
+      topic: 'Resume / Project Based',
+      difficulty: 'Medium',
+      question: result.question,
+      questionType: 'resume',
+    });
+
+    res.json({
+      success: true,
+      sessionId: session._id,
+      question: result.question,
+      projectHint: result.projectHint,
+    });
+  } catch (err) {
+    console.error('Resume question error:', err);
+    res.status(500).json({ success: false, message: 'Failed to generate resume question' });
+  }
+});
+
+// POST /api/interview/hint
 router.post('/hint', async (req, res) => {
   try {
     const { sessionId } = req.body;
     const session = await Session.findById(sessionId);
     if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
-
     const hint = await generateHint({ question: session.question, role: session.role, topic: session.topic });
     res.json({ success: true, hint });
   } catch (err) {
@@ -64,7 +97,7 @@ router.post('/hint', async (req, res) => {
   }
 });
 
-// POST /api/interview/evaluate — submit answer and get AI feedback
+// POST /api/interview/evaluate — UPDATED with RAG context
 router.post('/evaluate', async (req, res) => {
   try {
     const { sessionId, answer, answerMode = 'text' } = req.body;
@@ -73,8 +106,17 @@ router.post('/evaluate', async (req, res) => {
     const session = await Session.findById(sessionId);
     if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
 
-    // Get user's resume text for contextual feedback
     const user = await User.findById(req.user._id).select('resumeText');
+
+    // RAG: get the MOST RELEVANT resume chunks for THIS specific question
+    // This replaces the old "dump 2000 chars" approach
+    // If RAG service is down, falls back to raw resumeText
+    let resumeContext = '';
+    if (user.resumeText) {
+      const ragContext = await queryResume(req.user._id.toString(), session.question);
+      resumeContext = ragContext || user.resumeText.slice(0, 2000);
+      console.log(`RAG context: ${ragContext ? 'retrieved' : 'fallback to raw text'}`);
+    }
 
     const feedback = await evaluateAnswer({
       question: session.question,
@@ -82,10 +124,9 @@ router.post('/evaluate', async (req, res) => {
       role: session.role,
       topic: session.topic,
       difficulty: session.difficulty,
-      resumeText: user.resumeText || '',
+      resumeText: resumeContext,
     });
 
-    // Save answer + feedback to session
     session.userAnswer = answer;
     session.answerMode = answerMode;
     session.completed = true;
@@ -99,7 +140,6 @@ router.post('/evaluate', async (req, res) => {
     };
     await session.save();
 
-    // Update user stats
     const allSessions = await Session.find({ user: req.user._id, completed: true });
     const avg = allSessions.reduce((a, s) => a + (s.feedback?.score || 0), 0) / allSessions.length;
     await User.findByIdAndUpdate(req.user._id, {
@@ -114,15 +154,13 @@ router.post('/evaluate', async (req, res) => {
   }
 });
 
-// POST /api/interview/chat — follow-up chat after feedback
+// POST /api/interview/chat
 router.post('/chat', async (req, res) => {
   try {
     const { sessionId, message } = req.body;
     if (!message?.trim()) return res.status(400).json({ success: false, message: 'Message required' });
-
     const session = await Session.findById(sessionId);
     if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
-
     const reply = await chat({
       question: session.question,
       originalAnswer: session.userAnswer,
@@ -131,51 +169,33 @@ router.post('/chat', async (req, res) => {
       newMessage: message,
       role: session.role,
     });
-
-    // Save chat messages
     session.chat.push({ role: 'user', content: message });
     session.chat.push({ role: 'assistant', content: reply });
     await session.save();
-
     res.json({ success: true, reply });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to get response' });
   }
 });
 
-// POST /api/interview/mock — generate full 5-question mock interview
-// FIX: Creates all 5 sessions in DB here so frontend just receives sessionId + question
-// No second API call needed — this was causing the "Failed to start mock interview" error
+// POST /api/interview/mock
 router.post('/mock', async (req, res) => {
   try {
     const { role, difficulty } = req.body;
     if (!role || !difficulty) {
       return res.status(400).json({ success: false, message: 'role and difficulty required' });
     }
-
-    // Generate all 5 questions from Gemini in one call
     const result = await generateMockInterview({ role, difficulty });
     if (!result?.questions?.length) {
       return res.status(500).json({ success: false, message: 'AI returned no questions' });
     }
-
-    // Create a Session in MongoDB for each question so answers can be saved
     const sessions = [];
     for (const q of result.questions) {
       const session = await Session.create({
-        user: req.user._id,
-        role,
-        topic: q.topic,
-        difficulty,
-        question: q.question,
+        user: req.user._id, role, topic: q.topic, difficulty, question: q.question,
       });
-      sessions.push({
-        sessionId: session._id,
-        topic: q.topic,
-        question: q.question,
-      });
+      sessions.push({ sessionId: session._id, topic: q.topic, question: q.question });
     }
-
     res.json({ success: true, sessions });
   } catch (err) {
     console.error('Mock interview error:', err.message);
@@ -183,18 +203,27 @@ router.post('/mock', async (req, res) => {
   }
 });
 
-// PATCH /api/interview/save/:sessionId — save to question bank
+// PATCH /api/interview/save/:sessionId
 router.patch('/save/:sessionId', async (req, res) => {
   try {
-    const session = await Session.findOneAndUpdate(
-      { _id: req.params.sessionId, user: req.user._id },
-      { saved: !((await Session.findById(req.params.sessionId))?.saved) },
-      { new: true }
-    );
+    const session = await Session.findById(req.params.sessionId);
+    if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
+    session.saved = !session.saved;
+    await session.save();
     res.json({ success: true, saved: session.saved });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to update' });
   }
+});
+
+// GET /api/interview/rag-status — check if RAG is available
+router.get('/rag-status', async (req, res) => {
+  const available = await isRAGAvailable();
+  const user = await User.findById(req.user._id).select('resumeText');
+  res.json({
+    ragAvailable: available,
+    hasResume: !!user?.resumeText,
+  });
 });
 
 module.exports = router;

@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useDropzone } from 'react-dropzone';
+import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../utils/api';
-import toast from 'react-hot-toast';
-import { useDropzone } from 'react-dropzone';
 
 const DIFFICULTIES = ['Easy', 'Medium', 'Hard'];
 const DIFF_INFO = {
@@ -13,10 +13,10 @@ const DIFF_INFO = {
 };
 const CATEGORIES = ['Engineering', 'Student', 'Advanced', 'Soft Skills'];
 const CAT_COLORS = {
-  Engineering:  { bg: 'rgba(79,142,247,0.1)',  border: 'rgba(79,142,247,0.3)',  text: 'var(--accent)' },
-  Student:      { bg: 'rgba(34,197,94,0.1)',   border: 'rgba(34,197,94,0.3)',   text: 'var(--green)' },
-  Advanced:     { bg: 'rgba(124,92,252,0.1)',  border: 'rgba(124,92,252,0.3)',  text: 'var(--accent2)' },
-  'Soft Skills':{ bg: 'rgba(245,158,11,0.1)',  border: 'rgba(245,158,11,0.3)',  text: 'var(--yellow)' },
+  Engineering:   { bg: 'rgba(79,142,247,0.1)',  border: 'rgba(79,142,247,0.3)',  text: 'var(--accent)' },
+  Student:       { bg: 'rgba(34,197,94,0.1)',   border: 'rgba(34,197,94,0.3)',   text: 'var(--green)' },
+  Advanced:      { bg: 'rgba(124,92,252,0.1)',  border: 'rgba(124,92,252,0.3)',  text: 'var(--accent2)' },
+  'Soft Skills': { bg: 'rgba(245,158,11,0.1)',  border: 'rgba(245,158,11,0.3)',  text: 'var(--yellow)' },
 };
 
 export default function HomePage() {
@@ -27,12 +27,21 @@ export default function HomePage() {
   const [config, setConfig]               = useState({ role: user?.targetRole || 'SDET', topic: '', difficulty: 'Medium' });
   const [loading, setLoading]             = useState(false);
   const [uploadLoading, setUploadLoading] = useState(false);
-  const [hasResume, setHasResume]         = useState(!!user?.resumeText);
+  const [hasResume, setHasResume]         = useState(false);
+  const [ragAvailable, setRagAvailable]   = useState(false);
   const [stats, setStats]                 = useState(null);
   const [rolesLoading, setRolesLoading]   = useState(true);
 
-  useEffect(() => { fetchRoles(); fetchStats(); }, []);
+  useEffect(() => { fetchRoles(); fetchStats(); checkRAG(); }, []);
   useEffect(() => { if (config.role) fetchTopics(config.role); }, [config.role]);
+
+  const checkRAG = async () => {
+    try {
+      const { data } = await api.get('/interview/rag-status');
+      setRagAvailable(data.ragAvailable);
+      setHasResume(data.hasResume);
+    } catch { setHasResume(false); }
+  };
 
   const fetchRoles = async () => {
     try {
@@ -40,16 +49,16 @@ export default function HomePage() {
       setAllRoles(data.roles);
     } catch {
       setAllRoles([
-        { id: 'SDET',          label: 'SDET',             icon: '🧪', category: 'Engineering' },
-        { id: 'SDE',           label: 'SDE / Backend',    icon: '⚙️', category: 'Engineering' },
-        { id: 'Full Stack',    label: 'Full Stack',       icon: '🌐', category: 'Engineering' },
-        { id: 'Frontend',      label: 'Frontend Dev',     icon: '🎨', category: 'Engineering' },
-        { id: 'Data Engineer', label: 'Data Engineer',    icon: '📊', category: 'Engineering' },
-        { id: 'DevOps',        label: 'DevOps',           icon: '🚀', category: 'Engineering' },
-        { id: 'Campus',        label: 'Campus Placement', icon: '🎓', category: 'Student' },
-        { id: 'DSA',           label: 'DSA & Coding',     icon: '🧩', category: 'Student' },
-        { id: 'System Design', label: 'System Design',    icon: '🏗️', category: 'Advanced' },
-        { id: 'HR',            label: 'HR & Behavioural', icon: '🤝', category: 'Soft Skills' },
+        { id: 'SDET', label: 'SDET', icon: '🧪', category: 'Engineering' },
+        { id: 'SDE', label: 'SDE / Backend', icon: '⚙️', category: 'Engineering' },
+        { id: 'Full Stack', label: 'Full Stack', icon: '🌐', category: 'Engineering' },
+        { id: 'Frontend', label: 'Frontend Dev', icon: '🎨', category: 'Engineering' },
+        { id: 'Data Engineer', label: 'Data Engineer', icon: '📊', category: 'Engineering' },
+        { id: 'DevOps', label: 'DevOps', icon: '🚀', category: 'Engineering' },
+        { id: 'Campus', label: 'Campus Placement', icon: '🎓', category: 'Student' },
+        { id: 'DSA', label: 'DSA & Coding', icon: '🧩', category: 'Student' },
+        { id: 'System Design', label: 'System Design', icon: '🏗️', category: 'Advanced' },
+        { id: 'HR', label: 'HR & Behavioural', icon: '🤝', category: 'Soft Skills' },
       ]);
     } finally { setRolesLoading(false); }
   };
@@ -71,25 +80,38 @@ export default function HomePage() {
     setUploadLoading(true);
     const fd = new FormData(); fd.append('resume', file);
     try {
-      await api.post('/auth/resume', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const { data } = await api.post('/auth/resume', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       setHasResume(true);
-      toast.success('Resume uploaded! AI will give personalised feedback 🎯');
+      if (data.ragEnabled) {
+        toast.success('Resume uploaded and indexed for smart feedback! 🎯');
+      } else {
+        toast.success('Resume uploaded!');
+      }
+      // Re-check RAG status after upload
+      setTimeout(checkRAG, 2000);
     } catch { toast.error('Upload failed. PDF only, max 5MB.'); }
     finally { setUploadLoading(false); }
   }, []);
 
-  const { getRootProps, getInputProps, isDragActive } = useDropzone({ onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 1 });
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 1,
+  });
 
   const startInterview = () => {
     if (!config.topic) return toast.error('Please select a topic');
-    localStorage.setItem('prepai_config', JSON.stringify({ ...config, mock: false }));
+    localStorage.setItem('prepai_config', JSON.stringify({ ...config, mock: false, mode: 'topic' }));
     navigate('/interview');
   };
 
   const startMock = () => {
-    if (!config.role) return toast.error('Please select a role');
     setLoading(true);
-    localStorage.setItem('prepai_config', JSON.stringify({ ...config, mock: true }));
+    localStorage.setItem('prepai_config', JSON.stringify({ ...config, mock: true, mode: 'topic' }));
+    navigate('/interview');
+  };
+
+  const startResumeInterview = () => {
+    if (!hasResume) return toast.error('Please upload your resume first');
+    localStorage.setItem('prepai_config', JSON.stringify({ ...config, mock: false, mode: 'resume' }));
     navigate('/interview');
   };
 
@@ -109,6 +131,9 @@ export default function HomePage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{ width: 32, height: 32, background: 'linear-gradient(135deg, var(--accent), var(--accent2))', borderRadius: 9, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16 }}>🎯</div>
           <span style={{ fontWeight: 800, fontSize: 18, background: 'linear-gradient(135deg, var(--accent), var(--accent2))', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>PrepAI</span>
+          {ragAvailable && hasResume && (
+            <span className="badge badge-green" style={{ fontSize: 10 }}>⚡ RAG Active</span>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button onClick={() => navigate('/dashboard')} className="btn btn-ghost btn-sm">📊 Dashboard</button>
@@ -139,11 +164,11 @@ export default function HomePage() {
           </div>
         )}
 
-        <div className="fade-up" style={{ marginBottom: 28 }}>
+        <div className="fade-up" style={{ marginBottom: 24 }}>
           <h1 style={{ fontSize: 26, fontWeight: 800, marginBottom: 6 }}>
             {selectedRole ? `${selectedRole.icon} ${selectedRole.label} Interview Prep` : 'Set up your interview'}
           </h1>
-          <p style={{ color: 'var(--text2)', fontSize: 14 }}>Choose role → topic → difficulty → let AI generate real questions with detailed feedback</p>
+          <p style={{ color: 'var(--text2)', fontSize: 14 }}>Topic-based questions · Resume-based questions · Mock interviews · AI feedback</p>
         </div>
 
         {/* Step 1 — Role */}
@@ -152,7 +177,6 @@ export default function HomePage() {
             <div style={{ width: 24, height: 24, borderRadius: '50%', background: 'linear-gradient(135deg,var(--accent),var(--accent2))', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 800, color: '#fff', flexShrink: 0 }}>1</div>
             <h3 style={{ fontSize: 15, fontWeight: 700 }}>Select your target role</h3>
           </div>
-
           {rolesLoading ? (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {[1,2,3,4,5,6].map(i => <div key={i} style={{ width: 120, height: 44, borderRadius: 12, background: 'var(--bg3)', opacity: 0.5 }} />)}
@@ -180,8 +204,7 @@ export default function HomePage() {
                               borderColor: isSelected ? c.text : 'var(--border)',
                               background: isSelected ? c.bg : 'var(--bg3)',
                               cursor: 'pointer', transition: 'all 0.15s',
-                              display: 'flex', alignItems: 'center', gap: 8,
-                              fontFamily: 'var(--font)',
+                              display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--font)',
                             }}>
                             <span style={{ fontSize: 17 }}>{role.icon}</span>
                             <span style={{ fontSize: 13, fontWeight: 600, color: isSelected ? c.text : 'var(--text2)', whiteSpace: 'nowrap' }}>{role.label}</span>
@@ -196,9 +219,8 @@ export default function HomePage() {
           )}
         </div>
 
-        {/* Step 2 + 3 — Topic + Difficulty */}
+        {/* Step 2 + 3 */}
         <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 16, marginBottom: 16 }}>
-
           <div className="card fade-up">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
               <div style={{ width: 24, height: 24, borderRadius: '50%', background: 'linear-gradient(135deg,var(--accent),var(--accent2))', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 800, color: '#fff', flexShrink: 0 }}>2</div>
@@ -255,17 +277,26 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* Step 4 — Resume */}
+        {/* Step 4 — Resume with RAG indicator */}
         <div className="card fade-up" style={{ marginBottom: 24 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <div style={{ width: 24, height: 24, borderRadius: '50%', background: 'linear-gradient(135deg,var(--accent),var(--accent2))', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 800, color: '#fff', flexShrink: 0 }}>4</div>
               <div>
-                <h3 style={{ fontSize: 15, fontWeight: 700 }}>Resume <span style={{ fontWeight: 400, color: 'var(--text3)', fontSize: 12 }}>(optional)</span></h3>
-                <p style={{ fontSize: 12, color: 'var(--text3)' }}>AI references your real projects in feedback</p>
+                <h3 style={{ fontSize: 15, fontWeight: 700 }}>
+                  Resume <span style={{ fontWeight: 400, color: 'var(--text3)', fontSize: 12 }}>(optional but recommended)</span>
+                </h3>
+                <p style={{ fontSize: 12, color: 'var(--text3)' }}>
+                  {ragAvailable
+                    ? 'RAG-powered — AI retrieves your most relevant experience for each question'
+                    : 'AI references your actual projects in feedback'}
+                </p>
               </div>
             </div>
-            {hasResume && <span className="badge badge-green">✓ On file</span>}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {ragAvailable && hasResume && <span className="badge badge-green">⚡ RAG Indexed</span>}
+              {!ragAvailable && hasResume && <span className="badge badge-blue">✓ Uploaded</span>}
+            </div>
           </div>
           <div {...getRootProps()} style={{
             border: `2px dashed ${isDragActive ? 'var(--accent)' : hasResume ? 'rgba(34,197,94,0.4)' : 'var(--border)'}`,
@@ -277,23 +308,42 @@ export default function HomePage() {
             {uploadLoading
               ? <div className="spinner" style={{ margin: '0 auto' }} />
               : <p style={{ fontSize: 13, color: 'var(--text2)', margin: 0 }}>
-                  {isDragActive ? 'Drop PDF here' : hasResume ? '📄 Resume on file — drop new PDF to replace' : '📄 Drag & drop PDF, or click to browse'}
+                  {isDragActive ? 'Drop PDF here' : hasResume ? '📄 Resume indexed — drop new PDF to re-index' : '📄 Drag & drop PDF, or click to browse'}
                 </p>
             }
           </div>
         </div>
 
         {/* Action buttons */}
-        <div style={{ display: 'flex', gap: 12 }}>
+        <div style={{ display: 'flex', gap: 10, marginBottom: 10 }}>
           <button onClick={startInterview} disabled={loading || !config.topic} className="btn btn-primary btn-lg" style={{ flex: 2 }}>
             🎯 Start Interview
           </button>
           <button onClick={startMock} disabled={loading} className="btn btn-secondary btn-lg" style={{ flex: 1 }}>
-            📋 Full Mock (5 Questions)
+            📋 Mock (5 Questions)
           </button>
         </div>
+
+        {/* Resume Questions button — NEW */}
+        <div style={{ position: 'relative' }}>
+          <button onClick={startResumeInterview}
+            disabled={!hasResume}
+            className="btn btn-lg"
+            style={{
+              width: '100%',
+              background: hasResume ? 'linear-gradient(135deg, rgba(124,92,252,0.15), rgba(79,142,247,0.15))' : 'var(--bg3)',
+              border: `1.5px solid ${hasResume ? 'rgba(124,92,252,0.5)' : 'var(--border)'}`,
+              color: hasResume ? 'var(--accent2)' : 'var(--text3)',
+              cursor: hasResume ? 'pointer' : 'not-allowed',
+            }}>
+            🧠 Ask Me About My Projects
+            {ragAvailable && hasResume && <span className="badge badge-purple" style={{ marginLeft: 8, fontSize: 10 }}>RAG Powered</span>}
+            {!hasResume && <span style={{ fontSize: 12, marginLeft: 8, color: 'var(--text3)' }}>— upload resume to unlock</span>}
+          </button>
+        </div>
+
         <p style={{ textAlign: 'center', marginTop: 10, fontSize: 12, color: 'var(--text3)' }}>
-          Single question → answer → AI feedback + chat &nbsp;|&nbsp; Mock → 5 questions back to back with scoring
+          Topic interview · Mock interview · Resume-based interview (your actual projects)
         </p>
       </div>
     </div>

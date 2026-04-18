@@ -1,7 +1,3 @@
-// models/Session.js
-// Every time a user completes a question + gets feedback = one Session
-// This powers the history page and dashboard analytics
-
 const mongoose = require('mongoose');
 
 const MessageSchema = new mongoose.Schema({
@@ -11,28 +7,27 @@ const MessageSchema = new mongoose.Schema({
 
 const SessionSchema = new mongoose.Schema({
   user:       { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  role:       { type: String, required: true }, // open string — supports all roles
+  role:       { type: String, required: true },
   topic:      { type: String, required: true },
   difficulty: { type: String, enum: ['Easy', 'Medium', 'Hard'], default: 'Medium' },
+
+  // NEW: track whether question is topic-based or resume-based
+  questionType: { type: String, enum: ['topic', 'resume'], default: 'topic' },
 
   question:   { type: String, required: true },
   userAnswer: { type: String, default: '' },
   answerMode: { type: String, enum: ['text', 'voice'], default: 'text' },
 
-  // AI feedback breakdown
   feedback: {
-    score: { type: Number, min: 0, max: 10, default: 0 },
+    score:        { type: Number, min: 0, max: 10, default: 0 },
     strengths:    [String],
     improvements: [String],
     modelAnswer:  { type: String, default: '' },
     followUpQ:    { type: String, default: '' },
-    keywords:     [String], // keywords the answer was missing
+    keywords:     [String],
   },
 
-  // Follow-up chat messages after initial feedback
-  chat: [MessageSchema],
-
-  // Was this question saved to question bank?
+  chat:      [MessageSchema],
   saved:     { type: Boolean, default: false },
   completed: { type: Boolean, default: false },
 
